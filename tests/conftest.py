@@ -35,7 +35,9 @@ def client(tmp_path_factory):
 
     webhook_secret = settings.GITHUB_WEBHOOK_SECRET
     database_url = settings.DATABASE_URL
+    repository_access = settings.REVIEW_REPOSITORY_ACCESS
     settings.GITHUB_WEBHOOK_SECRET = None
+    settings.REVIEW_REPOSITORY_ACCESS = {1234: ["test-owner/test-repo", "org/my-service"]}
     # Claims and reviews persist, so tests must never share the development database.
     settings.DATABASE_URL = f"sqlite:///{tmp_path_factory.mktemp('db') / 'test.db'}"
     try:
@@ -44,3 +46,4 @@ def client(tmp_path_factory):
     finally:
         settings.GITHUB_WEBHOOK_SECRET = webhook_secret
         settings.DATABASE_URL = database_url
+        settings.REVIEW_REPOSITORY_ACCESS = repository_access

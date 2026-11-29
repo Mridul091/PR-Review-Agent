@@ -9,7 +9,8 @@ Supported events:
   - pull_request.synchronize  (new commit pushed to existing PR)
   - pull_request.reopened
 
-All other events and actions are acknowledged but ignored (200 + status:ignored).
+All other events and actions are acknowledged but ignored (202 + status:ignored), as are
+events for repositories not listed in REVIEW_REPOSITORY_ACCESS.
 """
 
 from typing import Annotated, cast
@@ -100,11 +101,14 @@ async def _run_pr_review(
         run = await service.review(review_request)
         result = build_review_result(run)
         await store.save_result(result)
-    except Exception:
-        logger.exception(
+    except Exception as exc:
+        # Class name only: exception text and tracebacks from SDKs and HTTP clients can
+        # carry credentials or request payloads.
+        logger.error(
             "pr_review_failed_unexpectedly",
             repo=review_request.repository,
             pr_number=review_request.pull_request_number,
+            error_type=type(exc).__name__,
         )
         # Release the claim so a redelivery can retry this commit.
         await store.update_claim_status(delivery_id, "failed")
@@ -178,6 +182,25 @@ async def github_webhook(
         repo = review_request.repository
         pr_number = review_request.pull_request_number
 
+        allowed = cast(
+            frozenset[tuple[int, str]],
+            getattr(request.app.state, "review_allowed_repositories", frozenset()),
+        )
+        if (review_request.installation_id, repo.casefold()) not in allowed:
+            # Checked before claiming so rejected events leave no claim behind.
+            logger.warning(
+                "webhook_repository_not_allowed",
+                delivery_id=delivery_id,
+                repo=repo,
+                installation_id=review_request.installation_id,
+            )
+            return {
+                "status": "ignored",
+                "event": event_type,
+                "action": action,
+                "message": f"Event '{event_type}/{action}' is not handled.",
+            }
+
         logger.info(
             "webhook_dispatching_review",
             repo=repo,
@@ -191,7 +214,8 @@ async def github_webhook(
         won = await store.claim_review(
             delivery_id,
             installation_id=review_request.installation_id,
-            repository=review_request.repository,
+            # Case-folded so differently cased names cannot bypass duplicate detection.
+            repository=review_request.repository.casefold(),
             pull_request_number=review_request.pull_request_number,
             head_sha=review_request.head_sha,
         )
