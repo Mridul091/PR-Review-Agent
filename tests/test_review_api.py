@@ -92,6 +92,15 @@ def test_review_routes_require_valid_token():
         assert client.app.state.review_service.calls == 0
 
 
+def test_non_ascii_bearer_token_is_rejected_not_a_server_error():
+    with _test_client() as client:
+        response = client.get(
+            "/api/v1/reviews/review-123",
+            headers={"Authorization": "Bearer caf\u00e9".encode("latin-1")},
+        )
+        assert response.status_code == 401
+
+
 def test_post_denies_other_repositories_and_installations_without_calling_service():
     with _test_client() as client:
         for changes in ({"repository": "other/repo"}, {"installation_id": 13}):
@@ -123,3 +132,27 @@ def test_get_review_rechecks_permissions_even_after_creation():
         response = client.get(f"/api/v1/reviews/{created.json()['review_id']}")
 
     assert response.status_code == 404
+
+
+def test_unlisted_routes_require_authentication_by_default():
+    app = FastAPI()
+    app.add_middleware(AuthenticationMiddleware)
+    app.state.review_api_token = "test-token"
+
+    @app.get("/api/v1/future-route")
+    async def future_route() -> dict:
+        return {"ok": True}
+
+    @app.get("/health")
+    async def health() -> dict:
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        assert client.get("/api/v1/future-route").status_code == 401
+        assert (
+            client.get(
+                "/api/v1/future-route", headers={"Authorization": "Bearer test-token"}
+            ).status_code
+            == 200
+        )
+        assert client.get("/health").status_code == 200

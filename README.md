@@ -8,7 +8,7 @@ The current service provides secure webhook ingestion, GitHub App authentication
 
 ```text
 GitHub webhook                      POST /api/v1/reviews
-  -> payload-size check               -> bearer token + repository allowlist
+  -> streaming size limit             -> bearer token + repository allowlist
   -> HMAC-SHA256 verification         -> inline review
   -> payload validation               |
   -> background review task           |
@@ -53,8 +53,9 @@ Configure these values in `.env`:
 | `GITHUB_APP_ID` | GitHub App identifier |
 | `GITHUB_PRIVATE_KEY_PATH` | Path to the GitHub App PEM key |
 | `GITHUB_WEBHOOK_SECRET` | HMAC secret; mandatory in production |
+| `ALLOW_UNSIGNED_WEBHOOKS` | `true` lets webhooks through when no secret is set; local development only, rejected in production; defaults to `false` |
 | `REVIEW_API_TOKEN` | Bearer token for the review API |
-| `REVIEW_REPOSITORY_ACCESS` | JSON mapping installation IDs to target repositories allowed for that token; defaults to no access |
+| `REVIEW_REPOSITORY_ACCESS` | JSON mapping installation IDs to target repositories the service will review, through both the review API and the webhook; defaults to no access, and a startup warning is logged when empty |
 | `MAX_PR_FILES` | Maximum files accepted in one review |
 | `MAX_DIFF_BYTES` | Maximum aggregate diff bytes |
 | `MAX_REVIEW_CONTEXT_CHARS` | Maximum formatted Python diff context sent to the model; oversize reviews return a rejected result without calling the model |
@@ -71,7 +72,9 @@ Never commit `.env`, private keys, or API credentials.
 
 ## Review API authorization
 
-Set `REVIEW_REPOSITORY_ACCESS='{"1234":["owner/repo"]}'` for a GitHub App installation ID and target repository. `POST /api/v1/reviews` requires `Authorization: Bearer <REVIEW_API_TOKEN>` and authorizes both the supplied `installation_id` and `repository` before any review work starts. `GET /api/v1/reviews/{review_id}` rechecks access against the stored review; unauthorized or unknown IDs return 404. Repository names are case-insensitive. Missing or empty allowlists deny all review requests. This single-token configuration gives every token holder the same access; it does not establish separate user identities. Review results are persisted in SQLite and survive application restarts. Background execution itself is not durable: work in progress can be lost if the process exits. The review response includes typed `failures` for GitHub ingestion, malformed model output, provider timeouts, and exhausted retries. Only transient model errors are retried; `MAX_MODEL_ATTEMPTS` and one overall model deadline bound those calls. Failed reviews do not publish to GitHub.
+Authentication is deny-by-default: every route requires the bearer token unless it is in the public list in `src/middleware/auth.py` (`/health`, API docs, and the webhook, which verifies an HMAC signature instead). A new route is protected until someone deliberately makes it public.
+
+Set `REVIEW_REPOSITORY_ACCESS='{"1234":["owner/repo"]}'` for a GitHub App installation ID and target repository. `POST /api/v1/reviews` requires `Authorization: Bearer <REVIEW_API_TOKEN>` and authorizes both the supplied `installation_id` and `repository` before any review work starts. `GET /api/v1/reviews/{review_id}` rechecks access against the stored review; unauthorized or unknown IDs return 404. Repository names are case-insensitive. Missing or empty allowlists deny all review requests. The same allowlist gates the webhook: `pull_request` events for a repository or installation not listed are acknowledged with `202` and `status: ignored`, and no review or claim is created, so an empty allowlist means the webhook reviews nothing. This single-token configuration gives every token holder the same access; it does not establish separate user identities. Review results are persisted in SQLite and survive application restarts. Background execution itself is not durable: work in progress can be lost if the process exits. The review response includes typed `failures` for GitHub ingestion, malformed model output, provider timeouts, and exhausted retries. Only transient model errors are retried; `MAX_MODEL_ATTEMPTS` and one overall model deadline bound those calls. Failed reviews do not publish to GitHub.
 
 ## GitHub webhook
 
@@ -89,7 +92,7 @@ The service schedules reviews for `opened`, `synchronize`, and `reopened`. Other
 - `pull_request.base.sha` and `pull_request.head.sha`
 - `installation.id`
 
-In production, application startup fails when `GITHUB_WEBHOOK_SECRET` is absent. Development and test environments may omit it for local work and emit a warning.
+In production, application startup fails when `GITHUB_WEBHOOK_SECRET` is absent. In every environment, webhooks are rejected with `503` when no secret is set, unless `ALLOW_UNSIGNED_WEBHOOKS=true` is set explicitly (local development only; production refuses to start with it).
 
 ## Validation
 

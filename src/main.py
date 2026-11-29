@@ -19,6 +19,7 @@ from src.github.auth import GitHubAppAuth
 from src.github.client import GitHubClient
 from src.llm.factory import create_llm_provider
 from src.middleware.auth import AuthenticationMiddleware
+from src.middleware.body_limit import BodySizeLimitMiddleware
 from src.review.service import ReviewService
 from src.review.store import SQLiteReviewStore
 from src.utils.logging import get_logger, setup_logging
@@ -39,6 +40,14 @@ async def lifespan(app: FastAPI):
         for installation_id, repositories in settings.REVIEW_REPOSITORY_ACCESS.items()
         for repository in repositories
     )
+    if not app.state.review_allowed_repositories:
+        logger.warning(
+            "review_repository_access_empty",
+            detail=(
+                "REVIEW_REPOSITORY_ACCESS is empty: the review API and the webhook "
+                "will refuse every repository."
+            ),
+        )
     github_auth = GitHubAppAuth()
     github_client = GitHubClient(github_auth)
     llm_provider = create_llm_provider(settings)
@@ -99,6 +108,12 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+# Outermost, so oversized webhook bodies are cut off before anything else buffers them.
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    paths=frozenset({"/api/v1/webhook"}),
+    max_bytes=lambda: settings.MAX_WEBHOOK_BYTES,
 )
 
 # ── Routers ───────────────────────────────────────────────────────────────────

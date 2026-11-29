@@ -16,23 +16,25 @@ class ReviewPrincipal:
 
 
 class AuthenticationMiddleware(BaseHTTPMiddleware):
-    """Authenticate callers of protected review API routes."""
+    """Require a bearer token on every route except an explicit public list.
 
-    _public_paths = {
-        "/health",
-        "/docs",
-        "/redoc",
-        "/openapi.json",
-        "/api/v1/webhook",
-    }
+    Deny by default: a new route is protected unless it is added to ``_public_paths``.
+    """
+
+    # The webhook authenticates itself with an HMAC signature instead of a bearer token.
+    _public_paths = frozenset(
+        {
+            "/health",
+            "/docs",
+            "/redoc",
+            "/openapi.json",
+            "/docs/oauth2-redirect",
+            "/api/v1/webhook",
+        }
+    )
 
     async def dispatch(self, request: Request, call_next):
         if request.url.path in self._public_paths:
-            return await call_next(request)
-
-        if not (
-            request.url.path == "/api/v1/reviews" or request.url.path.startswith("/api/v1/reviews/")
-        ):
             return await call_next(request)
 
         authorization = request.headers.get("Authorization", "")
@@ -44,7 +46,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
             scheme.lower() != "bearer"
             or not token
             or not expected_token
-            or not hmac.compare_digest(token, expected_token)
+            or not hmac.compare_digest(token.encode("utf-8"), expected_token.encode("utf-8"))
         ):
             return JSONResponse(
                 status_code=401,
